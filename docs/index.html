@@ -49,6 +49,15 @@
           </button>
         </form>
       </dialog>
+      <section class="panel" id="scannerImport">
+        <h2>Excel Import / 歷史點檢紀錄匯入</h2>
+        <p class="note">Upload Scanner V1.0 XLSX. Files are parsed locally. Only Verified records with valid numeric readings can be submitted. Extra paper-only fields remain in Excel. Blank pressure difference is omitted, never zero-filled.</p>
+        <label>Daily Inspection Import (.xlsx)<input id="scannerFile" type="file" accept=".xlsx" /></label>
+        <p id="scannerStatus" class="note" aria-live="polite">No file loaded.</p>
+        <div id="scannerPreview"></div>
+        <label style="display:flex;align-items:flex-start;gap:8px"><input id="scannerAck" type="checkbox" style="width:auto" />I reviewed every READY record, including abnormal values and omissions, against the original paper.</label>
+        <p><button id="scannerSubmit" type="button" disabled>Import verified records to Google Sheet</button></p>
+      </section>
       <section class="panel trend-panel">
         <div class="trend-head">
           <div>
@@ -124,5 +133,6 @@
       </section>
     </main>
     <script src="app.js?v=20261003-new-api"></script>
+    <script src="scanner-import.js?v=20261202-v1.1"></script>
   </body>
 </html>
