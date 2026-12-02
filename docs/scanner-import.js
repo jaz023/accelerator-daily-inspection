@@ -1,4 +1,25 @@
 'use strict';
+function scannerFieldMap(){
+  const mapping={
+    room_th:["Accelerator room temp (°C)","Accelerator room RH (%)"],
+    bt_th:["BT temp (°C)","BT RH (%)"],
+    power_th:["Power supply room temp (°C)","Power supply room RH (%)"],
+    coil:["Upper coil A (K)","Upper coil B (K)","Upper coil C (K)","Upper coil D (K)"],
+    lead:["Power lead P (K)","Power lead N (K)"],
+    vacuum_a:["Vacuum before startup (Pa)"],
+    vacuum_ba:["Pressure difference B-A (Pa)"],
+    sector:["Sector temp (°C)"],
+    filament:["Filament current (A)","Filament operation (min)"],
+    cryo_a:["Cryopump A 2nd (K)","Cryopump A 1st (K)"],
+    cryo_b:["Cryopump B 2nd (K)","Cryopump B 1st (K)"],
+    cryo_flow:["Cryopump flow (L/min)"],
+    cooler_flow:["Cryocooler A (L/min)","Cryocooler B (L/min)","Cryocooler C (L/min)","Cryocooler D (L/min)"],
+    vacuum_gas:["Vacuum with gas (Pa)"]
+  };
+  mapping.coil_stop=mapping.coil; mapping.lead_stop=mapping.lead;
+  mapping.cryo_a_stop=mapping.cryo_a; mapping.cryo_b_stop=mapping.cryo_b;
+  return mapping;
+}
 function scannerImportModel(row, type, deps) {
   const { common, startup, shutdown, measurementFor, standardWarnings } = deps;
   const s = v => String(v ?? "").trim();
@@ -21,44 +42,41 @@ function scannerImportModel(row, type, deps) {
   }
   if(!time) errors.push("Invalid Record Time (minute precision required)");
   if(s(row["Inspection Type"]).toLowerCase()!==type.toLowerCase()) errors.push("Inspection Type does not match worksheet");
-  if(s(row["Review Status"]).toLowerCase()!=="verified") errors.push("Pending: verify original paper in Scanner first");
+  if(s(row["Review Status"]).toLowerCase()!=="verified") errors.push("Pending: verify original paper in the editor");
   const op1=s(row["Operator 1"]), op2=s(row["Operator 2"]);
   if(!op1) errors.push("Operator 1 missing");
   if([op1,op2].some(v=>/^[=+\-@]/.test(v)||/[\r\n]/.test(v)||v.length>120)) errors.push("Unsafe operator text");
-  const mapping={
-    room_th:["Accelerator room temp (°C)","Accelerator room RH (%)"],
-    bt_th:["BT temp (°C)","BT RH (%)"],
-    power_th:["Power supply room temp (°C)","Power supply room RH (%)"],
-    coil:["Upper coil A (K)","Upper coil B (K)","Upper coil C (K)","Upper coil D (K)"],
-    lead:["Power lead P (K)","Power lead N (K)"],
-    vacuum_a:["Vacuum before startup (Pa)"],
-    vacuum_ba:["Pressure difference B-A (Pa)"],
-    sector:["Sector temp (°C)"],
-    filament:["Filament current (A)","Filament operation (min)"],
-    cryo_a:["Cryopump A 2nd (K)","Cryopump A 1st (K)"],
-    cryo_b:["Cryopump B 2nd (K)","Cryopump B 1st (K)"],
-    cryo_flow:["Cryopump flow (L/min)"],
-    cooler_flow:["Cryocooler A (L/min)","Cryocooler B (L/min)","Cryocooler C (L/min)","Cryocooler D (L/min)"],
-    vacuum_gas:["Vacuum with gas (Pa)"]
-  };
-  mapping.coil_stop=mapping.coil; mapping.lead_stop=mapping.lead;
-  mapping.cryo_a_stop=mapping.cryo_a; mapping.cryo_b_stop=mapping.cryo_b;
+  const mapping=scannerFieldMap();
   const measurements=[];
   for(const item of [...common,...(type==="Startup"?startup:shutdown)]) {
     const fields=mapping[item[0]];
-    if(!fields||fields.some(k=>!Object.prototype.hasOwnProperty.call(row,k))) {errors.push("Missing Excel header: "+(fields||[item[0]]).join(", "));continue;}
+    if(!fields){errors.push("Unknown parameter "+item[0]);continue;}
     const raw=fields.map(k=>s(row[k]));
-    if(item[0]==="vacuum_ba" && ["","-","—","–"].includes(raw[0])) {omissions.push(item[1]+" (not recorded on paper; no value written)");continue;}
-    const missing=fields.filter((k,i)=>!raw[i]||!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(raw[i])||!Number.isFinite(Number(raw[i])));
-    if(missing.length){errors.push("Missing/invalid: "+missing.join(", "));continue;}
+    const blank=raw.map(v=>["","-","—","–"].includes(v));
+    const missing=fields.filter((k,i)=>blank[i]);
+    const invalid=fields.filter((k,i)=>!blank[i]&&(!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(raw[i])||!Number.isFinite(Number(raw[i]))));
+    if(invalid.length){errors.push("Invalid numeric value: "+invalid.join(", "));continue;}
+    const reasons=row._missing||{};
+    const unconfirmed=missing.filter(k=>!["Not recorded on paper","Illegible on paper","Not applicable"].includes(reasons[k]));
+    if(unconfirmed.length){errors.push("Missing — confirm reason: "+unconfirmed.join(", "));continue;}
+    const notes=missing.map(k=>k+": "+reasons[k]);
+    omissions.push(...notes);
     try {
-      const measurement=measurementFor(item,raw.map(v=>String(Number(v))).join(" / "),"Historical paper import");
+      // Build schema metadata with safe placeholders, then explicitly clear unmeasured slots.
+      // Placeholders are never serialized to the backend.
+      const slots={room_th:[2,1],bt_th:[2,1],power_th:[2,1],coil:[3,4,5,6],coil_stop:[3,4,5,6],lead:[7,8],lead_stop:[7,8],vacuum_a:[17],vacuum_ba:[17],vacuum_gas:[17],sector:[2],filament:[11,12],cryo_a:[9,10],cryo_b:[9,10],cryo_a_stop:[9,10],cryo_b_stop:[9,10],cryo_flow:[13],cooler_flow:[13,14,15,16]}[item[0]];
+      const neutral={1:40,2:24,3:4,4:4,5:4,6:4,7:40,8:40,9:10,10:70,11:100,12:100,13:10,14:10,15:10,16:10,17:0.000001};
+      const temp=raw.map((v,i)=>blank[i]?neutral[slots[i]]:Number(v));
+      const measurement=measurementFor(item,temp.join(" / "),"Historical paper import"+(notes.length?"; "+notes.join("; "):""));
       const abnormal=standardWarnings(measurement);
       warnings.push(...abnormal);
-      measurement.status=abnormal.length?"OUT_OF_STANDARD_CONFIRMED":"WITHIN_STANDARD";
+      blank.forEach((v,i)=>{if(v)measurement["value"+slots[i]]="";});
+      measurement.recordedValue=raw.map((v,i)=>blank[i]?"N/A":String(Number(v))).join(" / ");
+      measurement.status=notes.length?(abnormal.length?"MISSING_AND_OUT_OF_STANDARD_CONFIRMED":"MISSING_CONFIRMED"):(abnormal.length?"OUT_OF_STANDARD_CONFIRMED":"WITHIN_STANDARD");
       measurements.push(measurement);
     } catch(e){errors.push(e.message);}
   }
+  if(!measurements.some(m=>Array.from({length:17},(_,i)=>m["value"+(i+1)]).some(v=>typeof v==="number"&&Number.isFinite(v)))) errors.push("At least one measured value is required");
   return {date,time,type,source:s(row["Source PDF"]),page:s(row["Source Page"]),review:s(row["Review Status"]),errors,warnings,omissions,
     key:date+"|"+time+"|"+type,
     payload:{valueSchemaVersion:3,inspectionDate:date,completionTime:time,inspectionType:type,workMode:op2?"Two operators":"Single operator",operator1:op1,operator2:op2,measurements}};
@@ -145,46 +163,129 @@ async function readScannerWorkbook(file) {
   return result;
 }
 
+
 function scannerImportUI(){
   const deps={common,startup,shutdown,measurementFor,standardWarnings};
-  const file=$("scannerFile"), preview=$("scannerPreview"), status=$("scannerStatus"), run=$("scannerSubmit"), ack=$("scannerAck");
-  let records=[], busy=false, loaded=false;
+  const file=$("scannerFile"), preview=$("scannerPreview"), status=$("scannerStatus"), run=$("scannerSubmit"), ack=$("scannerAck"), progress=$("scannerProgress"), clear=$("scannerClear"), counts=$("scannerCounts");
+  const storageKey="inspectionScannerReviewV12";
+  let drafts=[],busy=false,openId=null,storageFailed=false;
   const report=(message,bad=false)=>{status.textContent=message;status.className=bad?"bad":"note";};
-  function renderPreview(){
+  const el=(tag,txt)=>{const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;return n;};
+  const s=v=>String(v??"").trim();
+  const missing=v=>["","-","—","–"].includes(s(v));
+  const fieldMap=scannerFieldMap();
+  const fieldsFor=t=>[...new Set([...common,...(t==="Startup"?startup:shutdown)].flatMap(i=>fieldMap[i[0]]))];
+  function model(d){const r=scannerImportModel(d.row,d.type,deps);r.draft=d;return r;}
+  function models(){
+    const list=drafts.map(model);const keys=new Map();
+    for(const r of list)if(r.date&&r.time)keys.set(r.key,(keys.get(r.key)||0)+1);
+    for(const r of list)if(keys.get(r.key)>1)r.errors.push("Duplicate date/time/type in workbook; correct before importing");
+    return list.sort((a,b)=>a.key.localeCompare(b.key));
+  }
+  function persist(){
+    try{sessionStorage.setItem(storageKey,JSON.stringify({version:12,drafts,openId}));storageFailed=false;}
+    catch(e){storageFailed=true;}
+  }
+  function invalidate(d){d.row["Review Status"]="Pending";d.result="";ack.checked=false;}
+  function controls(){
+    const list=models(),ready=list.filter(r=>!r.errors.length&&!r.draft.result),saved=drafts.filter(d=>d.result?.startsWith("SAVED")).length,skipped=drafts.filter(d=>d.result?.startsWith("SKIPPED")).length;
+    counts.textContent=`Total ${list.length} · READY ${ready.length} · Pending / blocked ${list.filter(r=>r.errors.length&&!r.draft.result).length} · Saved ${saved} · Skipped ${skipped}`+(storageFailed?" · Temporary storage unavailable":"");
+    run.disabled=busy||!ack.checked||!ready.length;
+    file.disabled=busy;ack.disabled=busy;clear.disabled=busy;
+  }
+  function render(){
     preview.replaceChildren();
-    for(const rec of records){
-      const details=document.createElement("details");details.className="panel";
-      const summary=document.createElement("summary");
-      summary.textContent=[rec.date,rec.time,rec.type,rec.payload.operator1,rec.result|| (rec.errors.length?"BLOCKED":"READY")].join(" · ");
+    for(const r of models()){
+      const d=r.draft,details=el("details"),summary=el("summary");
+      details.className="panel";details.open=d.id===openId;
+      const pendingOnly=r.errors.length===1&&r.errors[0].startsWith("Pending");
+      summary.textContent=[r.date||"Date missing",r.time||"Time missing",r.type,r.payload.operator1||"Operator missing",d.result||(r.errors.length?(pendingOnly?"PENDING REVIEW":"BLOCKED"):"READY")].join(" · ");
       details.append(summary);
-      const pre=document.createElement("pre");pre.style.whiteSpace="pre-wrap";pre.style.overflowWrap="anywhere";
-      pre.textContent=[`Source: ${rec.source} · Page ${rec.page}`,`Review: ${rec.review}`,
-        ...rec.errors.map(x=>"BLOCKED: "+x),...rec.omissions.map(x=>"OMITTED: "+x),...rec.warnings.map(x=>"WARNING: "+x),
-        ...rec.payload.measurements.map(x=>x.checkItem+": "+x.recordedValue+" "+x.unit)].join("\n");
-      details.append(pre);preview.append(details);
+      const info=el("p",`Source: ${r.source||"Unknown"} · Page ${r.page||"?"} · ${d.row["Review Status"]}`);
+      info.className="note";details.append(info);
+      const issue=el("div");issue.style.whiteSpace="pre-wrap";
+      issue.textContent=[...r.errors.map(x=>"BLOCKED: "+x),...r.omissions.map(x=>"MISSING CONFIRMED: "+x),...r.warnings.map(x=>"WARNING: "+x)].join("\n");details.append(issue);
+      const terminal=Boolean(d.result);
+      if(!terminal&&!busy){
+        const editor=el("div");editor.className="meta";
+        function entry(label,key,type="text",shown){
+          const wrap=el("label",label),input=el("input");input.type=type;input.value=shown===undefined?s(d.row[key]):shown;
+          input.onchange=()=>{d.row[key]=input.value;if(d.row._missing)delete d.row._missing[key];invalidate(d);openId=d.id;persist();render();};
+          wrap.append(input);editor.append(wrap);
+          return wrap;
+        }
+        entry("Record Date","Record Date","date",r.date);
+        entry("Record Time","Record Time","time",r.time);
+        const typeLabel=el("label","Inspection Type"),select=el("select");
+        for(const t of ["Startup","Shutdown"]){const o=el("option",t);o.value=t;select.append(o);}
+        select.value=d.type;
+        select.onchange=()=>{
+          if(!confirm("Change inspection type? Shared numerical fields will be cleared to prevent assigning values to the wrong inspection. Re-enter them from the original paper.")){select.value=d.type;return;}
+          for(const k of [...new Set([...fieldsFor("Startup"),...fieldsFor("Shutdown")])])d.row[k]="";
+          d.row._missing={};d.type=select.value;d.row["Inspection Type"]=d.type;invalidate(d);openId=d.id;persist();render();
+        };
+        typeLabel.append(select);editor.append(typeLabel);
+        entry("Operator 1","Operator 1");entry("Operator 2","Operator 2");
+        for(const key of fieldsFor(d.type)){
+          const wrap=entry(key,key);
+          if(missing(d.row[key])){
+            const reason=el("select");
+            for(const v of ["","Not recorded on paper","Illegible on paper","Not applicable"]){const o=el("option",v||"Select missing reason");o.value=v;reason.append(o);}
+            reason.value=d.row._missing?.[key]||"";
+            reason.onchange=()=>{d.row._missing=d.row._missing||{};d.row._missing[key]=reason.value;invalidate(d);openId=d.id;persist();render();};
+            wrap.append(reason);
+          }
+        }
+        details.append(editor);
+        const verify=el("button",d.row["Review Status"]==="Verified"?"Return to Pending":"Verify this record");
+        verify.type="button";
+        verify.onclick=()=>{
+          if(d.row["Review Status"]==="Verified")invalidate(d);
+          else{
+            const test=model({...d,row:{...d.row,"Review Status":"Verified"}});
+            const duplicate=models().find(x=>x.draft!==d&&x.key===test.key);
+            if(test.errors.length||duplicate){report("Cannot verify: "+[...test.errors,...(duplicate?["Duplicate date/time/type"]:[])].join("; "),true);return;}
+            if(!confirm("I checked this record against the original paper, including date, time, type, all measurements, missing reasons and abnormal readings."))return;
+            d.row["Review Status"]="Verified";ack.checked=false;
+          }
+          openId=d.id;persist();render();
+        };
+        details.append(verify);
+      }else{
+        const pre=el("pre",r.payload.measurements.map(m=>m.checkItem+": "+m.recordedValue+" "+m.unit).join("\n"));pre.style.whiteSpace="pre-wrap";details.append(pre);
+      }
+      details.ontoggle=()=>{if(details.open){openId=d.id;persist();}};
+      preview.append(details);
     }
-    run.disabled=busy||!loaded||!ack.checked||!records.some(r=>!r.errors.length&&!r.result);
-    file.disabled=busy;ack.disabled=busy;
+    controls();
   }
   file.onchange=async()=>{
-    if(busy)return;busy=true;loaded=false;records=[];ack.checked=false;renderPreview();
+    if(busy||!file.files.length)return;
+    if(drafts.length&&!confirm("Replace current temporary review with this workbook? Exported source Excel is unchanged.")){file.value="";return;}
+    busy=true;controls();report("Reading XLSX locally…");
     try{
-      if(!file.files.length)return;
-      report("Reading XLSX locally…");
-      records=(await readScannerWorkbook(file.files[0])).map(x=>scannerImportModel(x.row,x.type,deps));
-      records.sort((a,b)=>a.key.localeCompare(b.key));
-      const count=new Map();for(const r of records)count.set(r.key,(count.get(r.key)||0)+1);
-      for(const r of records)if(count.get(r.key)>1)r.errors.push("Duplicate date/time/type in workbook; resolve before importing");
-      loaded=true;report(`${records.length} records; ${records.filter(r=>!r.errors.length).length} ready. No data sent.`);
-    }catch(e){records=[];report("Read failed: "+e.message,true);}
-    finally{busy=false;renderPreview();}
+      const rows=await readScannerWorkbook(file.files[0]);
+      drafts=rows.map((x,i)=>({id:String(i),type:x.type,row:{...x.row,"Review Status":"Pending",_missing:{}},result:""}));
+      openId=null;ack.checked=false;progress.value=0;progress.max=1;
+      persist();report("Workbook loaded. Review each record against the original paper; no data sent.");
+    }catch(e){report("Read failed: "+e.message,true);}
+    finally{busy=false;render();}
   };
-  ack.onchange=renderPreview;
+  ack.onchange=controls;
+  clear.onclick=()=>{
+    if(busy||!confirm("Clear temporary review from this browser tab? Google Sheet is unchanged."))return;
+    drafts=[];openId=null;ack.checked=false;file.value="";progress.value=0;progress.max=1;
+    try{sessionStorage.removeItem(storageKey);}catch(e){}
+    render();report("Temporary review cleared.");
+  };
+  async function request(url,opts={}){
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),45000);
+    try{const response=await fetch(url,{...opts,signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);return await response.json();}
+    finally{clearTimeout(timer);}
+  }
   async function existingFor(rec){
     const params=new URLSearchParams({from:rec.date,to:rec.date,period:"raw"});
-    const response=await fetch(API+"?"+params,{cache:"no-store"});
-    if(!response.ok)throw Error("Duplicate check HTTP "+response.status);
-    const out=await response.json();
+    const out=await request(API+"?"+params,{cache:"no-store"});
     if(!out.ok||out.valueSchemaVersion!==3||!Array.isArray(out.rows))throw Error(out.error||"Backend not ready");
     return out.rows.some(r=>{
       const ts=timestamp(r);
@@ -193,25 +294,30 @@ function scannerImportUI(){
   }
   run.onclick=async()=>{
     if(busy||saving||!ack.checked)return;
-    const ready=records.filter(r=>!r.errors.length&&!r.result);
-    if(!ready.length||!confirm(`Write ${ready.length} verified record(s) to Google Sheet? Existing records will be skipped. Missing pressure difference remains unrecorded.`))return;
-    busy=true;saving=true;$("saveButton").disabled=true;renderPreview();
+    const ready=models().filter(r=>!r.errors.length&&!r.draft.result);
+    if(!ready.length||!confirm(`Write ${ready.length} verified record(s) to Google Sheet? Existing date/time/type records will be skipped; confirmed missing slots remain blank.`))return;
+    busy=true;saving=true;$("saveButton").disabled=true;progress.max=ready.length;progress.value=0;render();
     try{
       for(const rec of ready){
-        report("Checking "+rec.key+"…");
+        report(`Importing ${progress.value+1}/${ready.length}: ${rec.key}…`);
         try{
-          if(await existingFor(rec)){rec.result="SKIPPED — existing date/time/type";renderPreview();continue;}
-          rec.payload.recordId="scanner-v1:"+rec.key;
-          const response=await fetch(API,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(rec.payload)});
-          if(!response.ok)throw Error("HTTP "+response.status);
-          const out=await response.json();
-          if(!out.ok)throw Error(out.error||"Save rejected");
-          rec.result=out.duplicate?"SKIPPED — existing record ID":`SAVED — ${out.rowsAdded} rows`+(out.trendsUpdated===false?" (chart refresh failed)":"");
-        }catch(e){rec.result="STOPPED — "+e.message;report("Import stopped. Recheck Google Sheet before retrying; reload file to retry.",true);renderPreview();return;}
-        renderPreview();
+          if(await existingFor(rec))rec.draft.result="SKIPPED — existing date/time/type";
+          else{
+            rec.payload.recordId="scanner-v1:"+rec.key;
+            const out=await request(API,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(rec.payload)});
+            if(!out.ok)throw Error(out.error||"Save rejected");
+            rec.draft.result=out.duplicate?"SKIPPED — existing record ID":`SAVED — ${out.rowsAdded} rows`+(out.trendsUpdated===false?" (chart refresh failed)":"");
+          }
+          progress.value++;persist();controls();
+        }catch(e){report("Import stopped: "+e.message+". No automatic retry. Check Google Sheet before retrying; previous successful results are retained.",true);return;}
       }
-      report("Import finished. "+records.filter(r=>r.result?.startsWith("SAVED")).length+" saved; "+records.filter(r=>r.result?.startsWith("SKIPPED")).length+" skipped.");
-    }finally{busy=false;saving=false;$("saveButton").disabled=false;renderPreview();loadTrends();}
+      report(`Import complete: ${progress.value}/${ready.length} processed.`);
+    }finally{busy=false;saving=false;ack.checked=false;$("saveButton").disabled=false;persist();render();loadTrends();}
   };
+  try{
+    const cache=JSON.parse(sessionStorage.getItem(storageKey)||"null");
+    if(cache?.version===12&&Array.isArray(cache.drafts)){drafts=cache.drafts;openId=cache.openId;report("Temporary review restored from this browser tab.");}
+  }catch(e){report("Temporary review could not be restored.",true);}
+  render();
 }
 scannerImportUI();
